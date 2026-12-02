@@ -216,6 +216,11 @@ Troubleshooting
     -   Check Stripe webhook secret
     -   Confirm webhook URL is accessible
 
+Internal partner stats endpoint
+-------------------------------
+
+`GET /internal/partner-stats` serves read-only aggregate partner stats to the Repostit admin growth dashboard. It requires the Railway environment variable `GROWTH_PARTNER_READ_KEY` (random, 48+ characters; the endpoint returns 503 if it is unset or shorter than 32). Set the same value as the Firebase secret `GROWTH_PARTNER_READ_KEY` in the matching Repostit project: `repostit-dev` for the staging portal, `repostit-91b0e` for production. See [docs/partner-stats-api.md](docs/partner-stats-api.md) for the full contract.
+
 Support
 -------
 

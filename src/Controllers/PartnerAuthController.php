@@ -19,7 +19,7 @@ class PartnerAuthController extends PartnerBaseController
 
         $settings = $this->getSettings();
         $this->view('partner/auth/login', [
-            'title' => 'Partner Login - ' . ($settings['custom_app_name'] ?? 'Numok'),
+            'title' => 'Log in | ' . ($settings['custom_app_name'] ?? 'Repostit Partners'),
             'error' => $error
         ]);
     }
@@ -85,7 +85,7 @@ class PartnerAuthController extends PartnerBaseController
     {
         $settings = $this->getSettings();
         $this->view('partner/auth/register', [
-            'title' => 'Register - ' . ($settings['custom_app_name'] ?? 'Numok'),
+            'title' => 'Create your account | ' . ($settings['custom_app_name'] ?? 'Repostit Partners'),
             'program'=>Database::query("SELECT id,terms FROM programs WHERE status='active' AND is_private=0 ORDER BY id LIMIT 1")->fetch()
         ]);
     }
@@ -170,7 +170,7 @@ class PartnerAuthController extends PartnerBaseController
             $_SESSION['partner_id']=$partnerId;
             $_SESSION['partner_email']=$email;
             $_SESSION['partner_company']=$companyName;
-            $_SESSION['success']=$program?'Welcome! Your affiliate link is ready.':'Welcome! Join the program to get your referral link.';
+            $_SESSION['success']=$program?'Your partner account is ready, and so is your referral link.':'Your partner account is ready. Join the program to get your referral link.';
             header('Location: /dashboard');
         } catch (\Exception $e) {
             $_SESSION['register_error'] = 'Registration failed. Please try again.';
