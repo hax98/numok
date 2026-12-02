@@ -14,6 +14,21 @@ require_once ROOT_PATH . '/vendor/autoload.php';
 // Load configuration
 require_once ROOT_PATH . '/config/config.php';
 
+// Machine-to-machine stats read for the Repostit admin growth dashboard. It is dispatched
+// before the portal session starts so it never sets a session cookie or writes a session row.
+if (trim((string) parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH), '/') === 'internal/partner-stats') {
+    try {
+        (new \Numok\Controllers\PartnerStatsController())->show();
+    } catch (\Throwable $e) {
+        error_log('Partner stats unavailable: ' . $e->getMessage());
+        http_response_code(500);
+        header('Content-Type: application/json');
+        header('Cache-Control: no-store');
+        echo '{"error":"Unavailable"}';
+    }
+    exit;
+}
+
 // Shared session storage survives deployment. Cookies stay local to this portal.
 ini_set('session.use_strict_mode','1');
 ini_set('session.gc_maxlifetime','86400');
@@ -50,6 +65,7 @@ $routes = [
     'creator/analytics/refresh' => ['CreatorHubController', 'refreshAnalytics'],
     'creator/campaign/respond' => ['CreatorHubController', 'respondCampaign'],
     'internal/creator-sync' => ['CreatorSyncController', 'sync'],
+    // 'internal/partner-stats' is dispatched above, before session_start().
     'r/([a-f0-9]{24})' => ['CreatorLinkController', 'content'],
     'go/([A-Za-z0-9_-]{3,50})' => ['CreatorLinkController', 'affiliate'],
     'tracking' => ['PartnerTrackingController', 'index'],
