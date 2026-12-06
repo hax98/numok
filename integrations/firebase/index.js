@@ -49,42 +49,51 @@ exports.partnerPortalBridge=onRequest({region:'us-central1',timeoutSeconds:300,m
    if(snap.size>1000)return res.status(413).json({error:'Referral cohort requires paginated sync'});
    for(const d of snap.docs)users.set(d.id,d.data());
   }
-  let stripe;const referrals=[],payments=[];
+  let stripe;const referrals=[],payments=[],seenInvoices=new Set();
   await mapConcurrent([...users],4,async([uid,data])=>{
    const attr=referral(data,codes,catalog);if(!attr||uid===body.excludeUid||String(data.email||'').toLowerCase()===String(body.excludeEmail||'').toLowerCase())return;
    const auth=await getAuth().getUser(uid).catch(()=>null);
    if(!auth||auth.disabled||auth.email?.toLowerCase()===String(body.excludeEmail||'').toLowerCase())return;
    const signup=iso(data.createdAt)||iso(data.created)||iso(auth.metadata.creationTime);if(!signup)return;
-   const customer=data.subscription?.customerId||data.stripeCustomerId||null;
+   // Clips is billed through its own Stripe customer, so commission covers
+   // every distinct customer the user owns, not only the primary one.
+   const primary=data.subscription?.customerId||data.stripeCustomerId||null;
+   const customers=[...new Set([primary,data.clipsSubscription?.customerId].filter(c=>typeof c==='string'&&/^cus_[A-Za-z0-9]+$/.test(c)))];
    const publishes=await db.collection('publishAttempts').where('userId','==',uid).limit(500).get();
    const real=publishes.docs.map(d=>d.data()).filter(p=>p.status==='confirmed'&&!p.qaFixture&&!p.isTest);
    const dates=real.map(p=>iso(p.confirmedAt)||iso(p.createdAt)).filter(Boolean).sort();
-   referrals.push({...attr,customerHash:hash(uid),stripeCustomerId:customer,signedUpAt:signup,firstPublishAt:dates[0]||null});
-   if(!customer||!/^cus_[A-Za-z0-9]+$/.test(customer))return;
+   referrals.push({...attr,customerHash:hash(uid),stripeCustomerId:primary||customers[0]||null,signedUpAt:signup,firstPublishAt:dates[0]||null});
+   if(!customers.length)return;
    stripe ||= new Stripe(stripeKey(process.env.GCLOUD_PROJECT,stripeSecret.value()));
-   let after,scanned=0;
-   do{
-    const page=await stripe.invoices.list({customer,status:'paid',limit:100,...(after?{starting_after:after}:{})});
-    for(const invoice of page.data){
-     if(!stripeInvoiceMatchesProject(process.env.GCLOUD_PROJECT,invoice)||invoice.amount_paid<=0)continue;
-     const subscription=typeof invoice.subscription==='string'?invoice.subscription:invoice.subscription?.id||invoice.parent?.subscription_details?.subscription;
-     if(!subscription)continue; // Bonuses count subscribers, not one-off buyers.
-     const metadata=invoice.subscription_details?.metadata||invoice.parent?.subscription_details?.metadata||invoice.metadata||{};
-     const paidAttribution=invoiceAttribution(metadata,attr,catalog);
-     if(!paidAttribution)continue;
-     const intent=typeof invoice.payment_intent==='string'?invoice.payment_intent:invoice.payment_intent?.id;
-     let refunded=0,disputed=false;
-     if(intent){
-      const pi=await stripe.paymentIntents.retrieve(intent,{expand:['latest_charge']});
-      const charge=pi.latest_charge;if(charge&&typeof charge==='object'){refunded=charge.amount_refunded||0;disputed=charge.disputed===true;}
+   let scanned=0; // The 1000-invoice bound covers all of the user's customers together.
+   for(const customer of customers){
+    let after;
+    do{
+     const page=await stripe.invoices.list({customer,status:'paid',limit:100,...(after?{starting_after:after}:{})});
+     scanned+=page.data.length;
+     if(scanned>1000||(scanned>=1000&&page.has_more))throw new Error('Invoice history requires paginated sync');
+     for(const invoice of page.data){
+      if(!stripeInvoiceMatchesProject(process.env.GCLOUD_PROJECT,invoice)||invoice.amount_paid<=0)continue;
+      if(typeof invoice.id!=='string'||seenInvoices.has(invoice.id))continue;
+      const subscription=typeof invoice.subscription==='string'?invoice.subscription:invoice.subscription?.id||invoice.parent?.subscription_details?.subscription;
+      if(!subscription)continue; // Bonuses count subscribers, not one-off buyers.
+      const metadata=invoice.subscription_details?.metadata||invoice.parent?.subscription_details?.metadata||invoice.metadata||{};
+      const paidAttribution=invoiceAttribution(metadata,attr,catalog);
+      if(!paidAttribution)continue;
+      seenInvoices.add(invoice.id); // Claimed before any await so concurrent users cannot both report it.
+      const intent=typeof invoice.payment_intent==='string'?invoice.payment_intent:invoice.payment_intent?.id;
+      let refunded=0,disputed=false;
+      if(intent){
+       const pi=await stripe.paymentIntents.retrieve(intent,{expand:['latest_charge']});
+       const charge=pi.latest_charge;if(charge&&typeof charge==='object'){refunded=charge.amount_refunded||0;disputed=charge.disputed===true;}
+      }
+      payments.push({code:attr.code,invoiceId:invoice.id,customerKey:customer,contentToken:paidAttribution.contentToken,
+       subscriptionId:subscription,paymentIntent:intent||null,amountCents:Math.max(0,invoice.amount_paid-refunded),originalCents:invoice.amount_paid,currency:invoice.currency,disputed,
+       paidAt:iso(new Date((invoice.status_transitions?.paid_at||invoice.created)*1000))});
      }
-     payments.push({code:attr.code,invoiceId:invoice.id,customerKey:customer,contentToken:paidAttribution.contentToken,
-      subscriptionId:subscription,paymentIntent:intent||null,amountCents:Math.max(0,invoice.amount_paid-refunded),originalCents:invoice.amount_paid,currency:invoice.currency,disputed,
-      paidAt:iso(new Date((invoice.status_transitions?.paid_at||invoice.created)*1000))});
-    }
-    scanned+=page.data.length;if(scanned>=1000&&page.has_more)throw new Error('Invoice history requires paginated sync');
-    after=page.has_more?page.data.at(-1)?.id:null;
-   }while(after);
+     after=page.has_more?page.data.at(-1)?.id:null;
+    }while(after);
+   }
   });
   return res.json({referrals,payments,syncedAt:new Date().toISOString()});
  }catch(error){
