@@ -159,3 +159,20 @@ test('the 1000-invoice history bound counts invoices across all customers',async
  assert.equal(exact.status,200);assert.equal(exact.payload.payments.length,1000);
  assert.equal(new Set(exact.payload.payments.map(p=>p.invoiceId)).size,1000);
 });
+test('one user paying for Repostit and Clips is one subscriber across both customer keys',async()=>{
+ const h=bridgeHarness([user('both',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_main'},clipsSubscription:{customerId:'cus_clips'}}),
+  user('other',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_other'}})],{
+  invoices:{cus_main:[paid('in_main')],cus_clips:[paid('in_clips')],cus_other:[paid('in_other')]}
+ });
+ const r=await h.invoke(alice);
+ assert.equal(r.status,200);
+ const payments=plain(r.payload.payments),byInvoice=Object.fromEntries(payments.map(p=>[p.invoiceId,p]));
+ assert.deepEqual([byInvoice.in_main.customerKey,byInvoice.in_clips.customerKey],['cus_main','cus_clips']);
+ assert.match(byInvoice.in_main.subscriberKey,/^[a-f0-9]{64}$/);
+ assert.equal(byInvoice.in_clips.subscriberKey,byInvoice.in_main.subscriberKey);
+ assert.notEqual(byInvoice.in_other.subscriberKey,byInvoice.in_main.subscriberKey);
+ // The subscriber key is the referral's customerHash, the one per-user identity the portal already stores.
+ assert.deepEqual(new Set(plain(r.payload.referrals).map(x=>x.customerHash)),new Set(payments.map(p=>p.subscriberKey)));
+ assert.equal(new Set(payments.map(p=>p.customerKey)).size,3);
+ assert.equal(new Set(payments.map(p=>p.subscriberKey)).size,2);
+});

@@ -62,7 +62,8 @@ exports.partnerPortalBridge=onRequest({region:'us-central1',timeoutSeconds:300,m
    const publishes=await db.collection('publishAttempts').where('userId','==',uid).limit(500).get();
    const real=publishes.docs.map(d=>d.data()).filter(p=>p.status==='confirmed'&&!p.qaFixture&&!p.isTest);
    const dates=real.map(p=>iso(p.confirmedAt)||iso(p.createdAt)).filter(Boolean).sort();
-   referrals.push({...attr,customerHash:hash(uid),stripeCustomerId:primary||customers[0]||null,signedUpAt:signup,firstPublishAt:dates[0]||null});
+   const subscriberKey=hash(uid); // One person, however many Stripe customers they pay through.
+   referrals.push({...attr,customerHash:subscriberKey,stripeCustomerId:primary||customers[0]||null,signedUpAt:signup,firstPublishAt:dates[0]||null});
    if(!customers.length)return;
    stripe ||= new Stripe(stripeKey(process.env.GCLOUD_PROJECT,stripeSecret.value()));
    let scanned=0; // The 1000-invoice bound covers all of the user's customers together.
@@ -87,7 +88,7 @@ exports.partnerPortalBridge=onRequest({region:'us-central1',timeoutSeconds:300,m
        const pi=await stripe.paymentIntents.retrieve(intent,{expand:['latest_charge']});
        const charge=pi.latest_charge;if(charge&&typeof charge==='object'){refunded=charge.amount_refunded||0;disputed=charge.disputed===true;}
       }
-      payments.push({code:attr.code,invoiceId:invoice.id,customerKey:customer,contentToken:paidAttribution.contentToken,
+      payments.push({code:attr.code,invoiceId:invoice.id,customerKey:customer,subscriberKey,contentToken:paidAttribution.contentToken,
        subscriptionId:subscription,paymentIntent:intent||null,amountCents:Math.max(0,invoice.amount_paid-refunded),originalCents:invoice.amount_paid,currency:invoice.currency,disputed,
        paidAt:iso(new Date((invoice.status_transitions?.paid_at||invoice.created)*1000))});
      }
