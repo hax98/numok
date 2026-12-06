@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-function bridgeHarness(rows,{overflow=false}={}){
+function bridgeHarness(rows,{overflow=false,invoices={},intents={},project='repostit-91b0e'}={}){
  const queries=[];let authReads=0,stripeReads=0;
  const db={collection(name){
   return {where(path,operator,codes){
@@ -20,10 +20,13 @@ function bridgeHarness(rows,{overflow=false}={}){
   'firebase-admin/app':{initializeApp:()=>{}},
   'firebase-admin/auth':{getAuth:()=>auth},
   'firebase-admin/firestore':{getFirestore:()=>db},
-  stripe:function(){stripeReads++;throw Error('Unexpected billing request for free fixture');},
-  './rules':require('./rules'),'./analytics':{},'./portalSync':{},'./environment':{}
+  stripe:function(){stripeReads++;return {
+   invoices:{list:async({customer})=>({data:invoices[customer]||[],has_more:false})},
+   paymentIntents:{retrieve:async id=>{if(!intents[id])throw Error('Missing fixture');return intents[id];}}
+  };},
+  './rules':require('./rules'),'./analytics':{},'./portalSync':{},'./environment':{...require('./environment'),stripeKey:()=> 'synthetic-only'}
  };
- const context={exports:{},require:name=>{if(!Object.hasOwn(modules,name))throw Error('Unexpected dependency '+name);return modules[name];},process:{env:{}},console:{error:()=>{},log:()=>{}},Date};
+ const context={exports:{},require:name=>{if(!Object.hasOwn(modules,name))throw Error('Unexpected dependency '+name);return modules[name];},process:{env:{GCLOUD_PROJECT:project}},console:{error:()=>{},log:()=>{}},Date};
  vm.runInNewContext(fs.readFileSync(require.resolve('./index.js'),'utf8'),context,{timeout:1000});
  return {queries,counts:()=>({authReads,stripeReads}),async invoke(body,secret='a'.repeat(40)){
   let status=200,payload;const response={set:()=>response,status:n=>{status=n;return response;},json:p=>{payload=p;return response;}};
@@ -50,4 +53,41 @@ test('explicit lookup retains bounded fail-closed behavior and bridge authentica
  const h=bridgeHarness([],{overflow:true});
  const denied=await h.invoke({action:'referrals',codes:['alice']},'bad');assert.equal(denied.status,401);assert.equal(h.queries.length,0);
  const r=await h.invoke({action:'referrals',codes:['alice']});assert.equal(r.status,413);assert.equal(h.counts().authReads,0);assert.equal(h.counts().stripeReads,0);
+});
+test('a known signup partner wins over unrecognized legacy analytics and invoice codes',async()=>{
+ const h=bridgeHarness([user('buyer',{signupReferralCode:{type:'ref',code:'alice'},referralData:{via:'rp_owned',utm_content:'old-content'},subscription:{customerId:'cus_buyer'}})],{
+  invoices:{cus_buyer:[{id:'in_test',livemode:true,amount_paid:5000,subscription:'sub_test',currency:'usd',created:1790000000,
+   subscription_details:{metadata:{via:'rp_owned',utm_content:'old-content'}},payment_intent:'pi_test'}]},
+  intents:{pi_test:{latest_charge:{amount_refunded:1000,disputed:false}}}
+ });
+ const r=await h.invoke({action:'referrals',codes:['alice'],partnerCodeCatalog:['alice','bob']});
+ assert.equal(r.status,200);assert.equal(r.payload.referrals.length,1);
+ assert.equal(r.payload.referrals[0].code,'alice');assert.equal(r.payload.referrals[0].contentToken,null);
+ assert.equal(r.payload.payments.length,1);assert.equal(r.payload.payments[0].code,'alice');
+ assert.equal(r.payload.payments[0].amountCents,4000);assert.equal(r.payload.payments[0].contentToken,null);
+});
+test('the first genuine partner is independent of the requested partner batch',async()=>{
+ const h=bridgeHarness([user('buyer',{signupReferralCode:{type:'ref',code:'alice'},referralData:{via:'bob',utm_content:'bob-content'}})]);
+ const catalog=['alice','bob'];
+ const a=await h.invoke({action:'referrals',codes:['alice'],partnerCodeCatalog:catalog});
+ const b=await h.invoke({action:'referrals',codes:['bob'],partnerCodeCatalog:catalog});
+ assert.equal(a.payload.referrals.length,0);assert.equal(b.payload.referrals.length,1);
+ assert.equal(b.payload.referrals[0].code,'bob');assert.equal(b.payload.referrals[0].contentToken,'bob-content');
+});
+test('malformed or incomplete authoritative catalog fails before querying Firestore',async()=>{
+ const h=bridgeHarness([]);
+ for(const partnerCodeCatalog of [[],['bob'],['alice','a/b'],Array(5001).fill('alice')]) {
+  const r=await h.invoke({action:'referrals',codes:['alice'],partnerCodeCatalog});assert.equal(r.status,400);
+ }
+ assert.equal(h.queries.length,0);
+});
+test('isolated staging can reconcile test payments without permitting them in production',async()=>{
+ const rows=[user('buyer',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_buyer'}})];
+ const invoice={livemode:false,amount_paid:5000,subscription:'sub_test',currency:'usd',created:1790000000};
+ const invoices={cus_buyer:[{...invoice,id:'in_test'},{...invoice,id:'in_live',livemode:true},{...invoice,id:'in_trial',amount_paid:0}]};
+ const body={action:'referrals',codes:['alice'],partnerCodeCatalog:['alice']};
+ const stage=await bridgeHarness(rows,{project:'repostit-dev',invoices}).invoke(body);
+ const prod=await bridgeHarness(rows,{invoices}).invoke(body);
+ assert.deepEqual(Array.from(stage.payload.payments,p=>p.invoiceId),['in_test']);
+ assert.deepEqual(Array.from(prod.payload.payments,p=>p.invoiceId),['in_live']);
 });

@@ -22,4 +22,9 @@ function stripeKey(project, key) {
   if (project !== STAGING_PROJECT || typeof key !== 'string' || !key.startsWith('sk_test_')) throw new Error('Partner Stripe environment mismatch');
   return key;
 }
-module.exports = {portalUrl, stripeKey, STAGING_PROJECT};
+function stripeInvoiceMatchesProject(project, invoice) {
+  if (project === PRODUCTION_PROJECT) return invoice?.livemode === true;
+  if (project === STAGING_PROJECT) return invoice?.livemode === false;
+  return false;
+}
+module.exports = {portalUrl, stripeKey, stripeInvoiceMatchesProject, STAGING_PROJECT};
