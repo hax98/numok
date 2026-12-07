@@ -33,6 +33,16 @@ $check(CreatorHub::payingCount(900001)===18,'Disputed payment excluded');
 $currency=$payment(30);$currency['currency']='eur';$method->invoke(null,900001,['isolated_qa'=>900001],$currency);
 $check(CreatorHub::payingCount(900001)===19,'Real subscriber counts regardless of invoice currency');
 $check(CreatorHub::payingCount(900002)===0,'Partner isolation');
+// One user paying for Repostit and Clips: two Stripe customers, one subscriber.
+$person=str_repeat('ab',32);
+$main=$payment(40);$main['subscriberKey']=$person;$clips=$payment(41);$clips['subscriberKey']=$person;
+$method->invoke(null,900001,['isolated_qa'=>900001],$main);$method->invoke(null,900001,['isolated_qa'=>900001],$clips);
+$check(CreatorHub::payingCount(900001)===20,'Repostit and Clips customers of one user count once');
+$check($db->query("SELECT customer_key FROM conversions WHERE stripe_payment_id='in_QA41'")->fetchColumn()==='cus_QA41','Per-invoice Stripe customer kept for review');
+$bad=$payment(42);$bad['subscriberKey']='not-a-hash';$method->invoke(null,900001,['isolated_qa'=>900001],$bad);
+$check(CreatorHub::payingCount(900001)===21,'Malformed subscriber key falls back to the Stripe customer');
+$db->exec("DELETE FROM conversions WHERE stripe_payment_id IN ('in_QA40','in_QA41','in_QA42')");
+$check(CreatorHub::payingCount(900001)===19,'Subscriber fixtures removed');
 $mature=$payment(1);$mature['paidAt']=gmdate('c',time()-90*86400);$method->invoke(null,900001,['isolated_qa'=>900001],$mature);
 $check($db->query("SELECT status FROM conversions WHERE stripe_payment_id='in_QA1'")->fetchColumn()==='payable','Validated commission matures after reward delay');
 for($i=31;$i<=511;$i++)$method->invoke(null,900001,['isolated_qa'=>900001],$payment($i));

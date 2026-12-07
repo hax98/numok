@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 function bridgeHarness(rows,{overflow=false,invoices={},intents={},project='repostit-91b0e'}={}){
- const queries=[];let authReads=0,stripeReads=0;
+ const queries=[],invoiceLists=[];let authReads=0,stripeReads=0;
  const db={collection(name){
   return {where(path,operator,codes){
    assert.equal(operator,name==='users'?'in':'==');
@@ -21,14 +21,18 @@ function bridgeHarness(rows,{overflow=false,invoices={},intents={},project='repo
   'firebase-admin/auth':{getAuth:()=>auth},
   'firebase-admin/firestore':{getFirestore:()=>db},
   stripe:function(){stripeReads++;return {
-   invoices:{list:async({customer})=>({data:invoices[customer]||[],has_more:false})},
+   invoices:{list:async({customer,limit,starting_after})=>{
+    invoiceLists.push(customer);
+    const all=invoices[customer]||[],start=starting_after?all.findIndex(i=>i.id===starting_after)+1:0;
+    return {data:all.slice(start,start+limit),has_more:start+limit<all.length};
+   }},
    paymentIntents:{retrieve:async id=>{if(!intents[id])throw Error('Missing fixture');return intents[id];}}
   };},
   './rules':require('./rules'),'./analytics':{},'./portalSync':{},'./environment':{...require('./environment'),stripeKey:()=> 'synthetic-only'}
  };
  const context={exports:{},require:name=>{if(!Object.hasOwn(modules,name))throw Error('Unexpected dependency '+name);return modules[name];},process:{env:{GCLOUD_PROJECT:project}},console:{error:()=>{},log:()=>{}},Date};
  vm.runInNewContext(fs.readFileSync(require.resolve('./index.js'),'utf8'),context,{timeout:1000});
- return {queries,counts:()=>({authReads,stripeReads}),async invoke(body,secret='a'.repeat(40)){
+ return {queries,invoiceLists,counts:()=>({authReads,stripeReads}),async invoke(body,secret='a'.repeat(40)){
   let status=200,payload;const response={set:()=>response,status:n=>{status=n;return response;},json:p=>{payload=p;return response;}};
   await context.exports.partnerPortalBridge({method:'POST',body,get:()=>secret},response);
   return {status,payload};
@@ -104,4 +108,79 @@ test('isolated staging can reconcile test payments without permitting them in pr
  const prod=await bridgeHarness(rows,{invoices}).invoke(body);
  assert.deepEqual(Array.from(stage.payload.payments,p=>p.invoiceId),['in_test']);
  assert.deepEqual(Array.from(prod.payload.payments,p=>p.invoiceId),['in_live']);
+});
+const paid=(id,extra={})=>({id,livemode:true,amount_paid:2000,subscription:'sub_'+id,currency:'usd',created:1790000000,...extra});
+// Payloads are built inside the vm realm; copy them before deepEqual.
+const plain=v=>JSON.parse(JSON.stringify(v));
+const alice={action:'referrals',codes:['alice'],partnerCodeCatalog:['alice','bob']};
+test('a Clips-only subscriber earns commission through the Clips Stripe customer',async()=>{
+ const h=bridgeHarness([user('clips',{signupReferralCode:{type:'ref',code:'alice'},clipsSubscription:{customerId:'cus_clips'}})],{
+  invoices:{cus_clips:[paid('in_clips',{subscription_details:{metadata:{numok_tracking_code:'alice'}}})]}
+ });
+ const r=await h.invoke(alice);
+ assert.equal(r.status,200);assert.equal(r.payload.referrals.length,1);assert.equal(r.payload.referrals[0].stripeCustomerId,'cus_clips');
+ assert.deepEqual(plain(r.payload.payments).map(p=>[p.invoiceId,p.customerKey,p.amountCents,p.code]),[['in_clips','cus_clips',2000,'alice']]);
+});
+test('Repostit and Clips customers are each credited once with their own customer key',async()=>{
+ const h=bridgeHarness([user('both',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_main'},stripeCustomerId:'cus_main',clipsSubscription:{customerId:'cus_clips'}})],{
+  invoices:{cus_main:[paid('in_main',{payment_intent:'pi_main'})],cus_clips:[paid('in_clips',{metadata:{via:'bob'}}),paid('in_clips_ok')]},
+  intents:{pi_main:{latest_charge:{amount_refunded:500,disputed:true}}}
+ });
+ const r=await h.invoke(alice);
+ assert.equal(r.status,200);assert.equal(r.payload.referrals[0].stripeCustomerId,'cus_main');
+ assert.deepEqual(h.invoiceLists,['cus_main','cus_clips']);
+ // in_clips carries a conflicting partner code and stays excluded, as on #16.
+ assert.deepEqual(plain(r.payload.payments).map(p=>[p.invoiceId,p.customerKey,p.amountCents,p.disputed]),[['in_main','cus_main',1500,true],['in_clips_ok','cus_clips',2000,false]]);
+});
+test('a Clips customer shared with the primary customer is listed and counted once',async()=>{
+ const h=bridgeHarness([user('shared',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_same'},clipsSubscription:{customerId:'cus_same'}}),
+  user('invalid',{signupReferralCode:{type:'ref',code:'alice'},clipsSubscription:{customerId:'not-a-customer'}})],{
+  invoices:{cus_same:[paid('in_one'),paid('in_two')]}
+ });
+ const r=await h.invoke(alice);
+ assert.equal(r.status,200);assert.equal(r.payload.referrals.length,2);
+ assert.deepEqual(h.invoiceLists,['cus_same']);
+ assert.deepEqual(plain(r.payload.payments).map(p=>p.invoiceId),['in_one','in_two']);
+});
+test('the same invoice reached through two customers or users is reported once',async()=>{
+ const dup=paid('in_dup');
+ const h=bridgeHarness([user('a',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_a'},clipsSubscription:{customerId:'cus_b'}})],{
+  invoices:{cus_a:[dup],cus_b:[dup]}
+ });
+ const r=await h.invoke(alice);
+ assert.deepEqual(plain(r.payload.payments).map(p=>[p.invoiceId,p.customerKey]),[['in_dup','cus_a']]);
+});
+test('the 1000-invoice history bound counts invoices across all customers',async()=>{
+ const many=(prefix,n)=>Array.from({length:n},(_,i)=>paid(prefix+i));
+ const row=user('big',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_main'},clipsSubscription:{customerId:'cus_clips'}});
+ const over=await bridgeHarness([row],{invoices:{cus_main:many('in_m',600),cus_clips:many('in_c',500)}}).invoke(alice);
+ assert.equal(over.status,503);
+ const exact=await bridgeHarness([row],{invoices:{cus_main:many('in_m',600),cus_clips:many('in_c',400)}}).invoke(alice);
+ assert.equal(exact.status,200);assert.equal(exact.payload.payments.length,1000);
+ assert.equal(new Set(exact.payload.payments.map(p=>p.invoiceId)).size,1000);
+});
+test('one user paying for Repostit and Clips is one subscriber across both customer keys',async()=>{
+ const h=bridgeHarness([user('both',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_main'},clipsSubscription:{customerId:'cus_clips'}}),
+  user('other',{signupReferralCode:{type:'ref',code:'alice'},subscription:{customerId:'cus_other'}})],{
+  invoices:{cus_main:[paid('in_main')],cus_clips:[paid('in_clips')],cus_other:[paid('in_other')]}
+ });
+ const r=await h.invoke(alice);
+ assert.equal(r.status,200);
+ const payments=plain(r.payload.payments),byInvoice=Object.fromEntries(payments.map(p=>[p.invoiceId,p]));
+ assert.deepEqual([byInvoice.in_main.customerKey,byInvoice.in_clips.customerKey],['cus_main','cus_clips']);
+ assert.match(byInvoice.in_main.subscriberKey,/^[a-f0-9]{64}$/);
+ assert.equal(byInvoice.in_clips.subscriberKey,byInvoice.in_main.subscriberKey);
+ assert.notEqual(byInvoice.in_other.subscriberKey,byInvoice.in_main.subscriberKey);
+ // The subscriber key is the referral's customerHash, the one per-user identity the portal already stores.
+ assert.deepEqual(new Set(plain(r.payload.referrals).map(x=>x.customerHash)),new Set(payments.map(p=>p.subscriberKey)));
+ assert.equal(new Set(payments.map(p=>p.customerKey)).size,3);
+ assert.equal(new Set(payments.map(p=>p.subscriberKey)).size,2);
+});
+test('App Store and Google Play subscriptions never earn commission (web Stripe purchases only)',async()=>{
+ const h=bridgeHarness([user('mobile',{signupReferralCode:{type:'ref',code:'alice'},
+  subscription:{plan:'pro',status:'active',provider:'apple',originalTransactionId:'2000000123456789'},
+  clipsSubscription:{plan:'pro',status:'active',provider:'google_play',customerId:'GPA.1234-5678-9012-34567'}})]);
+ const r=await h.invoke(alice);
+ assert.equal(r.status,200);assert.equal(r.payload.referrals.length,1);assert.equal(r.payload.referrals[0].stripeCustomerId,null);
+ assert.equal(r.payload.payments.length,0);assert.equal(h.counts().stripeReads,0);assert.deepEqual(h.invoiceLists,[]);
 });
