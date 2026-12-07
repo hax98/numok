@@ -176,3 +176,11 @@ test('one user paying for Repostit and Clips is one subscriber across both custo
  assert.equal(new Set(payments.map(p=>p.customerKey)).size,3);
  assert.equal(new Set(payments.map(p=>p.subscriberKey)).size,2);
 });
+test('App Store and Google Play subscriptions never earn commission (web Stripe purchases only)',async()=>{
+ const h=bridgeHarness([user('mobile',{signupReferralCode:{type:'ref',code:'alice'},
+  subscription:{plan:'pro',status:'active',provider:'apple',originalTransactionId:'2000000123456789'},
+  clipsSubscription:{plan:'pro',status:'active',provider:'google_play',customerId:'GPA.1234-5678-9012-34567'}})]);
+ const r=await h.invoke(alice);
+ assert.equal(r.status,200);assert.equal(r.payload.referrals.length,1);assert.equal(r.payload.referrals[0].stripeCustomerId,null);
+ assert.equal(r.payload.payments.length,0);assert.equal(h.counts().stripeReads,0);assert.deepEqual(h.invoiceLists,[]);
+});
