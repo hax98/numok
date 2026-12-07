@@ -5,10 +5,10 @@ const {initializeApp}=require('firebase-admin/app');
 const {getAuth}=require('firebase-admin/auth');
 const {getFirestore}=require('firebase-admin/firestore');
 const Stripe=require('stripe');
-const {hash,safeEqual,referral,iso,accountSnapshot,mapConcurrent}=require('./rules');
+const {hash,safeEqual,validPartnerCode,partnerCodeCatalog,referral,invoiceAttribution,iso,accountSnapshot,mapConcurrent}=require('./rules');
 const {validateContents,collectAnalytics}=require('./analytics');
 const {syncPortal}=require('./portalSync');
-const {portalUrl,stripeKey,STAGING_PROJECT}=require('./environment');
+const {portalUrl,stripeKey,stripeInvoiceMatchesProject,STAGING_PROJECT}=require('./environment');
 initializeApp();
 const portalSecret=defineSecret(process.env.GCLOUD_PROJECT===STAGING_PROJECT?'PARTNER_STAGING_PORTAL_BRIDGE_KEY':'PARTNER_PORTAL_BRIDGE_KEY'),stripeSecret=defineSecret(process.env.GCLOUD_PROJECT===STAGING_PROJECT?'PARTNER_PORTAL_TEST_STRIPE_KEY':'STRIPE_LIVE_SECRET');
 exports.partnerPortalBridge=onRequest({region:'us-central1',timeoutSeconds:300,memory:'512MiB',maxInstances:2,concurrency:10,secrets:[portalSecret,stripeSecret]},async(req,res)=>{
@@ -39,8 +39,10 @@ exports.partnerPortalBridge=onRequest({region:'us-central1',timeoutSeconds:300,m
    const result=await collectAnalytics({contents:body.contents,connections:connectionDocs.docs.map(d=>({id:d.id,...d.data()})),cached:cacheDocs.docs.map(d=>d.data())});
    return res.json({...result,account:accountSnapshot(profile.data()),syncedAt:new Date().toISOString()});
   }
-  if(body.action!=='referrals'||!Array.isArray(body.codes)||body.codes.length<1||body.codes.length>30||body.codes.some(c=>typeof c!=='string'||!/^[A-Za-z0-9_-]{3,50}$/.test(c)))return res.status(400).json({error:'Invalid referral request'});
+  if(body.action!=='referrals'||!Array.isArray(body.codes)||body.codes.length<1||body.codes.length>30||!body.codes.every(validPartnerCode))return res.status(400).json({error:'Invalid referral request'});
   const codes=[...new Set(body.codes)],users=new Map();
+  const catalog=Object.hasOwn(body,'partnerCodeCatalog')?partnerCodeCatalog(body.partnerCodeCatalog,codes):null;
+  if(Object.hasOwn(body,'partnerCodeCatalog')&&!catalog)return res.status(400).json({error:'Invalid partner code catalog'});
   // Queries are exact-code constrained, never return a global user export to the portal.
   for(const path of ['via','ref','referral','affiliate','referral_via','referral_ref'].map(field=>'referralData.'+field).concat('signupReferralCode.code')){
    const snap=await db.collection('users').where(path,'in',codes).limit(1001).get();
@@ -49,7 +51,7 @@ exports.partnerPortalBridge=onRequest({region:'us-central1',timeoutSeconds:300,m
   }
   let stripe;const referrals=[],payments=[];
   await mapConcurrent([...users],4,async([uid,data])=>{
-   const attr=referral(data,codes);if(!attr||uid===body.excludeUid||String(data.email||'').toLowerCase()===String(body.excludeEmail||'').toLowerCase())return;
+   const attr=referral(data,codes,catalog);if(!attr||uid===body.excludeUid||String(data.email||'').toLowerCase()===String(body.excludeEmail||'').toLowerCase())return;
    const auth=await getAuth().getUser(uid).catch(()=>null);
    if(!auth||auth.disabled||auth.email?.toLowerCase()===String(body.excludeEmail||'').toLowerCase())return;
    const signup=iso(data.createdAt)||iso(data.created)||iso(auth.metadata.creationTime);if(!signup)return;
@@ -64,19 +66,19 @@ exports.partnerPortalBridge=onRequest({region:'us-central1',timeoutSeconds:300,m
    do{
     const page=await stripe.invoices.list({customer,status:'paid',limit:100,...(after?{starting_after:after}:{})});
     for(const invoice of page.data){
-     if(!invoice.livemode||invoice.amount_paid<=0)continue;
+     if(!stripeInvoiceMatchesProject(process.env.GCLOUD_PROJECT,invoice)||invoice.amount_paid<=0)continue;
      const subscription=typeof invoice.subscription==='string'?invoice.subscription:invoice.subscription?.id||invoice.parent?.subscription_details?.subscription;
      if(!subscription)continue; // Bonuses count subscribers, not one-off buyers.
      const metadata=invoice.subscription_details?.metadata||invoice.parent?.subscription_details?.metadata||invoice.metadata||{};
-     const paidCode=metadata.via||metadata.referral_via||metadata.numok_tracking_code||attr.code;
-     if(paidCode!==attr.code)continue;
+     const paidAttribution=invoiceAttribution(metadata,attr,catalog);
+     if(!paidAttribution)continue;
      const intent=typeof invoice.payment_intent==='string'?invoice.payment_intent:invoice.payment_intent?.id;
      let refunded=0,disputed=false;
      if(intent){
       const pi=await stripe.paymentIntents.retrieve(intent,{expand:['latest_charge']});
       const charge=pi.latest_charge;if(charge&&typeof charge==='object'){refunded=charge.amount_refunded||0;disputed=charge.disputed===true;}
      }
-     payments.push({code:attr.code,invoiceId:invoice.id,customerKey:customer,contentToken:metadata.utm_content||metadata.referral_utm_content||attr.contentToken,
+     payments.push({code:attr.code,invoiceId:invoice.id,customerKey:customer,contentToken:paidAttribution.contentToken,
       subscriptionId:subscription,paymentIntent:intent||null,amountCents:Math.max(0,invoice.amount_paid-refunded),originalCents:invoice.amount_paid,currency:invoice.currency,disputed,
       paidAt:iso(new Date((invoice.status_transitions?.paid_at||invoice.created)*1000))});
     }

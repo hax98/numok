@@ -57,7 +57,12 @@ final class CreatorHub {
         $partner=Database::query('SELECT email FROM partners WHERE id=?',[$partnerId])->fetch();
         $byCode=array_column($programs,'id','tracking_code');
         foreach(Database::query('SELECT a.tracking_code,a.partner_program_id FROM creator_tracking_aliases a JOIN partner_programs pp ON pp.id=a.partner_program_id WHERE pp.partner_id=?',[$partnerId])->fetchAll() as $alias) $byCode[$alias['tracking_code']]=$alias['partner_program_id'];
-        $result=self::bridge(['action'=>'referrals','codes'=>array_keys($byCode),'excludeEmail'=>$partner['email'],'excludeUid'=>$profile['firebase_uid']??null]);
+        // Include previously issued aliases and inactive partners. Historical
+        // ownership must not flip when a partner renames a code or becomes inactive.
+        $catalog=Database::query('SELECT tracking_code FROM partner_programs UNION ALL SELECT tracking_code FROM creator_tracking_aliases LIMIT 5001')->fetchAll(\PDO::FETCH_COLUMN);
+        if (count($catalog)>5000) throw new \RuntimeException('Partner code catalog requires paginated sync.');
+        $catalog=array_values(array_unique(array_filter($catalog,static fn($code)=>is_string($code)&&preg_match('/^[A-Za-z0-9_-]{3,50}$/D',$code)),SORT_STRING));
+        $result=self::bridge(['action'=>'referrals','codes'=>array_map('strval',array_keys($byCode)),'partnerCodeCatalog'=>$catalog,'excludeEmail'=>$partner['email'],'excludeUid'=>$profile['firebase_uid']??null]);
         Database::transaction(function () use ($result,$byCode,$partnerId) {
             foreach ($result['referrals'] ?? [] as $referral) {
                 $programId=$byCode[$referral['code'] ?? ''] ?? null;
