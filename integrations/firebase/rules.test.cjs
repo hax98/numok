@@ -11,15 +11,33 @@ test('explicit code does not reassign an established first touch',()=>{
  assert.equal(referral(data,['bob']),null);assert.deepEqual(referral(data,['alice']),{code:'alice',contentToken:'clip1'});
 });
 test('invalid or unrequested signup codes and test accounts are excluded',()=>{
- for(const explicit of [{type:'via',code:'alice'},{type:'ref',code:'alice/other'},{type:'ref',code:123},{type:'ref',code:'other'}])assert.equal(referral({signupReferralCode:explicit},['alice']),null);
+ for(const explicit of [{type:'untrusted',code:'alice'},{code:'alice'},{type:'ref',code:'alice/other'},{type:'ref',code:123},{type:'ref',code:'other'}])assert.equal(referral({signupReferralCode:explicit},['alice']),null);
  for(const flag of ['isTestAccount','isTest','testAccount'])assert.equal(referral({[flag]:true,signupReferralCode:{type:'ref',code:'alice'}},['alice']),null);
 });
 test('explicit-only attribution does not borrow an unrelated content token',()=>assert.deepEqual(referral({referralData:{utm_content:'unrelated'},signupReferralCode:{type:'ref',code:'alice'}},['alice']),{code:'alice',contentToken:null}));
-test('a known alias remains a genuine first touch, not a code to replace',()=>{
+test('signup via links (hax98/repostit#778) are partner codes',()=>{
+ assert.deepEqual(referral({signupReferralCode:{type:'via',code:'alice'}},['alice']),{code:'alice',contentToken:null});
+ assert.deepEqual(referral({signupReferralCode:{type:'via',code:'alice'}},['alice'],new Set(['alice'])),{code:'alice',contentToken:null});
+});
+test('a genuine stored signup code wins over a different genuine analytics code',()=>{
+ // Same code Repostit writes to Stripe as numok_tracking_code (hax98/repostit#777).
  const data={referralData:{via:'AliceOld',utm_content:'original'},signupReferralCode:{type:'ref',code:'bob'}};
  const catalog=new Set(['AliceOld','AliceNew','bob']);
- assert.deepEqual(referral(data,['AliceOld','AliceNew'],catalog),{code:'AliceOld',contentToken:'original'});
- assert.equal(referral(data,['bob'],catalog),null);
+ assert.equal(referral(data,['AliceOld','AliceNew'],catalog),null);
+ assert.deepEqual(referral(data,['bob'],catalog),{code:'bob',contentToken:null});
+});
+test('a known analytics alias is the fallback when the signup code is not a partner code',()=>{
+ const catalog=new Set(['AliceOld','AliceNew','bob']);
+ for(const signupReferralCode of [undefined,{type:'ref',code:'typo_code'}]){
+  const data={referralData:{via:'AliceOld',utm_content:'original'},signupReferralCode};
+  assert.deepEqual(referral(data,['AliceOld','AliceNew'],catalog),{code:'AliceOld',contentToken:'original'});
+ }
+ assert.equal(referral({referralData:{via:'rp_owned'},signupReferralCode:{type:'ref',code:'typo_code'}},['typo_code'],catalog),null);
+});
+test('the content token follows the link that carried the winning code',()=>{
+ const catalog=new Set(['alice','bob']);
+ assert.deepEqual(referral({referralData:{via:'alice',utm_content:'clip1'},signupReferralCode:{type:'via',code:'alice'}},['alice'],catalog),{code:'alice',contentToken:'clip1'});
+ assert.deepEqual(referral({referralData:{via:'rp_owned',ref:'alice',utm_content:'clip1'}},['alice'],catalog),{code:'alice',contentToken:null});
 });
 test('an invoice explicitly naming a different genuine partner remains unresolved',()=>{
  const catalog=new Set(['alice','bob']),attribution={code:'alice',contentToken:null};

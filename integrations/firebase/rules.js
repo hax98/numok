@@ -1,6 +1,7 @@
 const {createHash,timingSafeEqual}=require('node:crypto');
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const safeEqual=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length>=32&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const SIGNUP_CODE_TYPES=['ref','affiliate','via'];
 const validPartnerCode=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{3,50}$/.test(value);
 function partnerCodeCatalog(value,codes){
  if(!Array.isArray(value)||value.length<1||value.length>5000||!value.every(validPartnerCode))return null;
@@ -10,16 +11,19 @@ function partnerCodeCatalog(value,codes){
 function referral(data,codes,catalog=null){
  const r=data.referralData||{},analyticsCodes=[r.via,r.ref,r.referral,r.affiliate,r.referral_via,r.referral_ref];
  const firstAnalyticsCode=analyticsCodes.find(Boolean);
- const legacy=catalog?analyticsCodes.find(code=>catalog.has(code)):firstAnalyticsCode;
  const explicit=data.signupReferralCode;
- const requested=explicit&&['ref','affiliate'].includes(explicit.type)&&validPartnerCode(explicit.code)?explicit.code:null;
+ // Repostit stores ref, affiliate and (since hax98/repostit#778) via links here.
+ const requested=explicit&&SIGNUP_CODE_TYPES.includes(explicit.type)&&validPartnerCode(explicit.code)?explicit.code:null;
  // Pick a winner before checking the per-partner query. A different partner's
- // batch must not change who gets credit. The omitted catalog preserves the
- // legacy behavior until both the bridge and portal have been updated.
- const code=legacy||requested;
- if(!codes.includes(code)||data.isTestAccount||data.isTest||data.testAccount)return null;
- // Do not attach unrelated optional analytics to a separately supplied signup code.
- return {code,contentToken:legacy&&legacy===firstAnalyticsCode?(r.utm_content||r.referral_utm_content||null):null};
+ // batch must not change who gets credit. With the catalog, the stored signup
+ // code wins when it is a real partner code: it is the code Repostit writes to
+ // Stripe Checkout as numok_tracking_code (hax98/repostit#777), so the referral
+ // and its invoices agree. Consent-gated analytics codes are only a fallback.
+ // The omitted catalog preserves the legacy behavior until the portal sends it.
+ const code=catalog?(requested&&catalog.has(requested)?requested:analyticsCodes.find(c=>catalog.has(c))):(firstAnalyticsCode||requested);
+ if(!code||!codes.includes(code)||data.isTestAccount||data.isTest||data.testAccount)return null;
+ // Only the link that carried this code can supply its content token.
+ return {code,contentToken:firstAnalyticsCode===code?(r.utm_content||r.referral_utm_content||null):null};
 }
 function invoiceAttribution(metadata,attr,catalog=null){
  const codes=[metadata.via,metadata.referral_via,metadata.numok_tracking_code].filter(Boolean);

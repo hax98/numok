@@ -66,13 +66,27 @@ test('a known signup partner wins over unrecognized legacy analytics and invoice
  assert.equal(r.payload.payments.length,1);assert.equal(r.payload.payments[0].code,'alice');
  assert.equal(r.payload.payments[0].amountCents,4000);assert.equal(r.payload.payments[0].contentToken,null);
 });
-test('the first genuine partner is independent of the requested partner batch',async()=>{
+test('the winning partner is independent of the requested partner batch',async()=>{
  const h=bridgeHarness([user('buyer',{signupReferralCode:{type:'ref',code:'alice'},referralData:{via:'bob',utm_content:'bob-content'}})]);
  const catalog=['alice','bob'];
  const a=await h.invoke({action:'referrals',codes:['alice'],partnerCodeCatalog:catalog});
  const b=await h.invoke({action:'referrals',codes:['bob'],partnerCodeCatalog:catalog});
- assert.equal(a.payload.referrals.length,0);assert.equal(b.payload.referrals.length,1);
- assert.equal(b.payload.referrals[0].code,'bob');assert.equal(b.payload.referrals[0].contentToken,'bob-content');
+ const both=await h.invoke({action:'referrals',codes:['alice','bob'],partnerCodeCatalog:catalog});
+ assert.equal(a.payload.referrals.length,1);assert.equal(b.payload.referrals.length,0);
+ assert.equal(a.payload.referrals[0].code,'alice');assert.equal(a.payload.referrals[0].contentToken,null);
+ assert.equal(both.payload.referrals.length,1);assert.equal(both.payload.referrals[0].code,'alice');
+});
+test('the referral and its Checkout invoice agree on the partner (hax98/repostit#777)',async()=>{
+ // Analytics via=bob, stored signup code alice; Checkout metadata carries only numok_tracking_code=alice.
+ const h=bridgeHarness([user('buyer',{signupReferralCode:{type:'via',code:'alice'},referralData:{via:'bob'},subscription:{customerId:'cus_buyer'}})],{
+  invoices:{cus_buyer:[{id:'in_new',livemode:true,amount_paid:2000,subscription:'sub_new',currency:'usd',created:1790000000,
+   subscription_details:{metadata:{numok_tracking_code:'alice'}}}]}
+ });
+ const r=await h.invoke({action:'referrals',codes:['alice'],partnerCodeCatalog:['alice','bob']});
+ assert.equal(r.payload.referrals.length,1);
+ assert.deepEqual(Array.from(r.payload.payments,p=>[p.code,p.invoiceId,p.amountCents]).map(x=>Array.from(x)),[['alice','in_new',2000]]);
+ const bob=await h.invoke({action:'referrals',codes:['bob'],partnerCodeCatalog:['alice','bob']});
+ assert.equal(bob.payload.referrals.length,0);assert.equal(bob.payload.payments.length,0);
 });
 test('malformed or incomplete authoritative catalog fails before querying Firestore',async()=>{
  const h=bridgeHarness([]);
