@@ -15,8 +15,11 @@ final class CreatorHub {
         foreach (['account_snapshot','analytics_snapshot'] as $field) $row[$field] = json_decode($row[$field] ?? 'null', true) ?: [];
         return $row;
     }
+    /** Distinct person behind a conversion: the bridge's per-user subscriber hash, else the Stripe customer. */
+    public const SUBSCRIBER_SQL="COALESCE(JSON_UNQUOTE(JSON_EXTRACT(%smetadata,'$.subscriber')),%scustomer_key)";
+    public static function subscriberSql(string $alias=''): string { return sprintf(self::SUBSCRIBER_SQL,$alias,$alias); }
     public static function payingCount(int $partnerId): int {
-        return (int) Database::query("SELECT COUNT(DISTINCT c.customer_key) FROM conversions c JOIN partner_programs pp ON pp.id=c.partner_program_id WHERE pp.partner_id=? AND c.amount>0 AND c.status <> 'rejected' AND c.customer_key IS NOT NULL AND JSON_EXTRACT(c.metadata,'$.subscription_id') IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(c.metadata,'$.subscription_id'))<>'null'", [$partnerId])->fetchColumn();
+        return (int) Database::query("SELECT COUNT(DISTINCT ".self::subscriberSql('c.').") FROM conversions c JOIN partner_programs pp ON pp.id=c.partner_program_id WHERE pp.partner_id=? AND c.amount>0 AND c.status <> 'rejected' AND c.customer_key IS NOT NULL AND JSON_EXTRACT(c.metadata,'$.subscription_id') IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(c.metadata,'$.subscription_id'))<>'null'", [$partnerId])->fetchColumn();
     }
     public static function summary(int $partnerId): array {
         $payments = Database::query("SELECT COUNT(*) payment_count, COALESCE(SUM(CASE WHEN c.status<>'rejected' THEN c.commission_amount ELSE 0 END),0) commission, COALESCE(SUM(CASE WHEN c.status='paid' THEN c.commission_amount ELSE 0 END),0) paid, COALESCE(SUM(CASE WHEN c.status IN ('pending','payable') THEN c.commission_amount ELSE 0 END),0) unpaid FROM conversions c JOIN partner_programs pp ON pp.id=c.partner_program_id WHERE pp.partner_id=? AND c.currency='usd'", [$partnerId])->fetch();
@@ -36,7 +39,7 @@ final class CreatorHub {
             $token=$row['token']; $pp=$row['partner_program_id'];
             $row['clicks']=(int)Database::query("SELECT COUNT(*) FROM clicks WHERE partner_program_id=? AND (JSON_UNQUOTE(JSON_EXTRACT(sub_ids,'$.sid'))=? OR JSON_UNQUOTE(JSON_EXTRACT(sub_ids,'$.utm_content'))=?)",[$pp,$token,$token])->fetchColumn();
             $row['signups']=(int)Database::query('SELECT COUNT(*) FROM creator_referrals WHERE partner_id=? AND content_token=?',[$partnerId,$token])->fetchColumn();
-            $money=Database::query("SELECT COUNT(DISTINCT CASE WHEN JSON_EXTRACT(metadata,'$.subscription_id') IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.subscription_id'))<>'null' THEN customer_key ELSE NULL END) customers, COALESCE(SUM(CASE WHEN currency='usd' THEN commission_amount ELSE 0 END),0) earnings FROM conversions WHERE partner_program_id=? AND content_token=? AND amount>0 AND status<>'rejected'",[$pp,$token])->fetch();
+            $money=Database::query("SELECT COUNT(DISTINCT CASE WHEN JSON_EXTRACT(metadata,'$.subscription_id') IS NOT NULL AND JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.subscription_id'))<>'null' THEN ".self::subscriberSql()." ELSE NULL END) customers, COALESCE(SUM(CASE WHEN currency='usd' THEN commission_amount ELSE 0 END),0) earnings FROM conversions WHERE partner_program_id=? AND content_token=? AND amount>0 AND status<>'rejected'",[$pp,$token])->fetch();
             $row += $money; $row['provider_metrics']=json_decode($row['provider_metrics'] ?? 'null',true);
             $row['link']=CreatorRules::link($token);
         }
@@ -57,7 +60,12 @@ final class CreatorHub {
         $partner=Database::query('SELECT email FROM partners WHERE id=?',[$partnerId])->fetch();
         $byCode=array_column($programs,'id','tracking_code');
         foreach(Database::query('SELECT a.tracking_code,a.partner_program_id FROM creator_tracking_aliases a JOIN partner_programs pp ON pp.id=a.partner_program_id WHERE pp.partner_id=?',[$partnerId])->fetchAll() as $alias) $byCode[$alias['tracking_code']]=$alias['partner_program_id'];
-        $result=self::bridge(['action'=>'referrals','codes'=>array_keys($byCode),'excludeEmail'=>$partner['email'],'excludeUid'=>$profile['firebase_uid']??null]);
+        // Include previously issued aliases and inactive partners. Historical
+        // ownership must not flip when a partner renames a code or becomes inactive.
+        $catalog=Database::query('SELECT tracking_code FROM partner_programs UNION ALL SELECT tracking_code FROM creator_tracking_aliases LIMIT 5001')->fetchAll(\PDO::FETCH_COLUMN);
+        if (count($catalog)>5000) throw new \RuntimeException('Partner code catalog requires paginated sync.');
+        $catalog=array_values(array_unique(array_filter($catalog,static fn($code)=>is_string($code)&&preg_match('/^[A-Za-z0-9_-]{3,50}$/D',$code)),SORT_STRING));
+        $result=self::bridge(['action'=>'referrals','codes'=>array_map('strval',array_keys($byCode)),'partnerCodeCatalog'=>$catalog,'excludeEmail'=>$partner['email'],'excludeUid'=>$profile['firebase_uid']??null]);
         Database::transaction(function () use ($result,$byCode,$partnerId) {
             foreach ($result['referrals'] ?? [] as $referral) {
                 $programId=$byCode[$referral['code'] ?? ''] ?? null;
@@ -84,6 +92,8 @@ final class CreatorHub {
         if ($existing && (int)$existing['partner_program_id']!==(int)$ppId) return;
         $meta=json_decode($existing['metadata']??'{}',true)?:[];
         $meta += ['subscription_id'=>$payment['subscriptionId'],'payment_intent'=>$payment['paymentIntent'],'sid'=>$token,'utm_content'=>$token,'source'=>'stripe_verified_sync'];
+        // A user paying for Repostit and Clips has two Stripe customers but is one subscriber.
+        if (preg_match('/^[a-f0-9]{64}$/',$payment['subscriberKey']??'')) $meta['subscriber']=$payment['subscriberKey'];
         if ($existing && $existing['status']==='paid' && $amount<(float)$existing['amount']) {
             $meta['paid_refund_requires_review']=true; $meta['original_commission']=$existing['commission_amount'];
         }

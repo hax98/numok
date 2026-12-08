@@ -2,7 +2,7 @@
 declare(strict_types=1);
 namespace Numok\Controllers;
 use Numok\Database\Database;
-use Numok\Services\{PartnerStats,PortalSecurity};
+use Numok\Services\{CreatorHub,PartnerStats,PortalSecurity};
 
 // GET /internal/partner-stats?codes=A,B — read-only aggregate stats for the Repostit admin
 // growth dashboard. Dispatched from public/index.php before the portal session starts,
@@ -27,7 +27,7 @@ final class PartnerStatsController extends Controller {
             $totals = Database::query("SELECT partner_program_id, COUNT(*) AS total, COALESCE(SUM(UNIX_TIMESTAMP(created_at) >= ?),0) AS recent FROM clicks WHERE partner_program_id IN ($ip) GROUP BY partner_program_id", array_merge([PartnerStats::recentStart($now)], $ids))->fetchAll();
             $days = Database::query("SELECT partner_program_id, FLOOR(UNIX_TIMESTAMP(created_at)/86400) AS day_number, COUNT(*) AS clicks FROM clicks WHERE partner_program_id IN ($ip) AND UNIX_TIMESTAMP(created_at) >= ? GROUP BY partner_program_id, day_number", array_merge($ids, [PartnerStats::byDayStart($now)]))->fetchAll();
             $counted = "status<>'rejected' AND amount>0";
-            $conversions = Database::query("SELECT partner_program_id, COALESCE(SUM($counted),0) AS conversions, COUNT(DISTINCT CASE WHEN $counted THEN customer_key END) AS customers, MIN(CASE WHEN $counted THEN UNIX_TIMESTAMP(created_at) END) AS first_at, MAX(CASE WHEN $counted THEN UNIX_TIMESTAMP(created_at) END) AS last_at FROM conversions WHERE partner_program_id IN ($ip) GROUP BY partner_program_id", $ids)->fetchAll();
+            $conversions = Database::query("SELECT partner_program_id, COALESCE(SUM($counted),0) AS conversions, COUNT(DISTINCT CASE WHEN $counted THEN ".CreatorHub::subscriberSql()." END) AS customers, MIN(CASE WHEN $counted THEN UNIX_TIMESTAMP(created_at) END) AS first_at, MAX(CASE WHEN $counted THEN UNIX_TIMESTAMP(created_at) END) AS last_at FROM conversions WHERE partner_program_id IN ($ip) GROUP BY partner_program_id", $ids)->fetchAll();
             $currencies = Database::query("SELECT partner_program_id, LOWER(currency) AS currency, COALESCE(SUM(CASE WHEN $counted THEN amount ELSE 0 END),0) AS amount, COALESCE(SUM(CASE WHEN status<>'rejected' THEN commission_amount ELSE 0 END),0) AS commission, COALESCE(SUM(CASE WHEN status='pending' THEN commission_amount ELSE 0 END),0) AS pending, COALESCE(SUM(CASE WHEN status='payable' THEN commission_amount ELSE 0 END),0) AS payable, COALESCE(SUM(CASE WHEN status='paid' THEN commission_amount ELSE 0 END),0) AS paid, COALESCE(SUM(CASE WHEN status='rejected' THEN commission_amount ELSE 0 END),0) AS rejected FROM conversions WHERE partner_program_id IN ($ip) GROUP BY partner_program_id, LOWER(currency)", $ids)->fetchAll();
         }
         PortalSecurity::json(PartnerStats::build($codes, $direct, $aliases, $programs, $totals, $days, $conversions, $currencies, $now));
