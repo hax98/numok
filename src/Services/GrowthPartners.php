@@ -149,9 +149,11 @@ final class GrowthPartners {
             }
             $content = is_array($growth['content'] ?? null) ? $growth['content'] : [];
             $links = array_values(array_unique(array_filter(array_map(fn($c) => $c['check']['linkKind'] ?? null, $content))));
+            // Good link first, then what needs fixing.
+            usort($links, fn($a, $b) => array_search($a, array_keys(self::LINK_LABELS), true) <=> array_search($b, array_keys(self::LINK_LABELS), true));
             $rows[] = [
                 'id' => $id,
-                'name' => (string) ($partner['company_name'] ?: $partner['contact_name'] ?: $partner['email']),
+                'name' => self::displayName($partner),
                 'contact' => (string) ($partner['contact_name'] ?? ''),
                 'email' => (string) $partner['email'],
                 'portalStatus' => (string) ($partner['status'] ?? ''),
@@ -179,10 +181,25 @@ final class GrowthPartners {
                 'commission' => round($commission, 2),
             ];
         }
+        // Who needs a reply first (newest message on top), then by what they did, then by what it brought.
         $order = ['published' => 0, 'listed' => 1, 'promised' => 2, 'nothing_yet' => 3];
-        usort($rows, fn($a, $b) => [$b['waitingOnUs'], $order[$a['status']] ?? 9, -$a['paying'], -$a['clicks'], $a['name']]
-            <=> [$a['waitingOnUs'], $order[$b['status']] ?? 9, -$b['paying'], -$b['clicks'], $b['name']]);
+        usort($rows, fn($a, $b) => [$b['waitingOnUs'], $a['waitingOnUs'] ? (int) $a['waitingDays'] : 0, $order[$a['status']] ?? 9, -$a['paying'], -$a['signups'], -$a['clicks'], strtolower($a['name'])]
+            <=> [$a['waitingOnUs'], $b['waitingOnUs'] ? (int) $b['waitingDays'] : 0, $order[$b['status']] ?? 9, -$b['paying'], -$b['signups'], -$b['clicks'], strtolower($b['name'])]);
         return $rows;
+    }
+
+    /** The company, unless it is only an email; then the person. */
+    public static function displayName(array $partner): string {
+        $company = trim((string) ($partner['company_name'] ?? ''));
+        $contact = trim((string) ($partner['contact_name'] ?? ''));
+        if ($company !== '' && !str_contains($company, '@')) return $company;
+        return $contact !== '' ? $contact : ($company !== '' ? $company : (string) $partner['email']);
+    }
+
+    /** "Waiting today", "Waiting 7 days". */
+    public static function waiting(?int $days): string {
+        if ($days === null) return 'Waiting on you';
+        return $days <= 0 ? 'Waiting on you · today' : 'Waiting on you · ' . $days . ($days === 1 ? ' day' : ' days');
     }
 
     public static function totals(array $rows): array {

@@ -90,7 +90,7 @@ $typeWords = ['contacted' => 'reached out', 'follow_up' => 'followed up', 'submi
                         <div style="display:flex;flex-direction:column;gap:4px">
                             <span><strong style="font-weight:600"><?= $e($who[$c['from']] ?? '') ?></strong> <?= $e($typeWords[$c['type']] ?? '') ?><?= $c['platform'] ? ' <span class="pv-muted">by ' . $e($c['platform']) . '</span>' : '' ?></span>
                             <?php if ($c['text']): ?><span style="color:#2b2735"><?= $e($c['text']) ?></span><?php endif; ?>
-                            <?php if ($i === 0 && $row['waitingOnUs']): ?><span class="pv-warn" style="font-size:13px;font-weight:500">Waiting on you<?= $row['waitingDays'] !== null ? ' · ' . (int) $row['waitingDays'] . ' days' : '' ?></span><?php endif; ?>
+                            <?php if ($i === 0 && $row['waitingOnUs']): ?><span class="pv-warn" style="font-size:13px;font-weight:500"><?= $e(G::waiting($row['waitingDays'] !== null ? (int) $row['waitingDays'] : null)) ?></span><?php endif; ?>
                         </div>
                     </div>
                     <?php endforeach; ?>
