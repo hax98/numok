@@ -4,6 +4,7 @@ namespace Numok\Controllers;
 
 use Numok\Database\Database;
 use Numok\Middleware\AuthMiddleware;
+use Numok\Services\{GrowthPartners, PartnerStats, PartnerStatsQuery, PortalEnvironment, PortalSecurity};
 
 class PartnersController extends Controller
 {
@@ -14,24 +15,119 @@ class PartnersController extends Controller
 
     public function index(): void
     {
-        $partners = Database::query(
-            "SELECT p.*, 
-                    COUNT(DISTINCT pp.program_id) as total_programs,
-                    COUNT(DISTINCT c.id) as total_conversions,
-                    COALESCE(SUM(c.amount), 0) as total_revenue,
-                    COALESCE(SUM(c.commission_amount), 0) as total_commission
-             FROM partners p
-             LEFT JOIN partner_programs pp ON p.id = pp.partner_id
-             LEFT JOIN conversions c ON pp.id = c.partner_program_id
-             GROUP BY p.id
-             ORDER BY p.created_at DESC"
-        )->fetchAll();
-
+        $data = $this->overviewFor(null);
+        $filter = (string) ($_GET['status'] ?? '');
+        $rows = isset(GrowthPartners::STATUSES[$filter])
+            ? array_values(array_filter($data['rows'], fn($row) => $row['status'] === $filter))
+            : $data['rows'];
         $settings = $this->getSettings();
         $this->view('partners/index', [
             'title' => 'Partners - ' . ($settings['custom_app_name'] ?? 'Repostit Partners'),
-            'partners' => $partners
+            'rows' => $rows,
+            'totals' => GrowthPartners::totals($data['rows']),
+            'growth' => $data['growth'],
+            'filter' => isset(GrowthPartners::STATUSES[$filter]) ? $filter : '',
+            'now' => time(),
         ]);
+    }
+
+    public function show(int $id): void
+    {
+        $data = $this->overviewFor($id);
+        $row = $data['rows'][0] ?? null;
+        if (!$row) {
+            $_SESSION['error'] = 'Partner not found';
+            header('Location: /admin/partners');
+            exit;
+        }
+        $programs = Database::query(
+            "SELECT pp.tracking_code, pp.status, p.name AS program_name, p.commission_type, p.commission_value
+             FROM partner_programs pp JOIN programs p ON pp.program_id = p.id WHERE pp.partner_id = ? ORDER BY p.name",
+            [$id]
+        )->fetchAll();
+        $settings = $this->getSettings();
+        $this->view('partners/show', [
+            'title' => $row['name'] . ' - ' . ($settings['custom_app_name'] ?? 'Repostit Partners'),
+            'row' => $row,
+            'programs' => $programs,
+            'growth' => $data['growth'],
+            'shareBase' => PortalEnvironment::shareBaseUrl(),
+            'now' => time(),
+        ]);
+    }
+
+    /** Admin logs what a partner published or said; it is stored in Repostit Growth. */
+    public function logActivity(int $id): void
+    {
+        PortalSecurity::requirePost();
+        $back = '/admin/partners/' . $id;
+        $data = $this->overviewFor($id);
+        $row = $data['rows'][0] ?? null;
+        if (!$row) {
+            $_SESSION['error'] = 'Partner not found';
+            header('Location: /admin/partners');
+            exit;
+        }
+        try {
+            $activity = GrowthPartners::activityFromForm($_POST);
+        } catch (\InvalidArgumentException $e) {
+            $_SESSION['error'] = $e->getMessage();
+            header('Location: ' . $back);
+            exit;
+        }
+        $url = trim((string) ($_POST['partner_url'] ?? '')) ?: ($row['growthUrl'] ?? '');
+        if (!$row['inGrowth'] && !filter_var($url, FILTER_VALIDATE_URL)) {
+            $_SESSION['error'] = "Add the partner's site or main profile link, so Growth can file them.";
+            header('Location: ' . $back);
+            exit;
+        }
+        $answer = GrowthPartners::logActivity(array_filter([
+            'email' => $row['email'],
+            'name' => $row['name'],
+            'url' => $url ?: null,
+            'codes' => $row['codes'],
+            'type' => in_array($_POST['partner_type'] ?? '', ['blog', 'directory', 'youtube_creator', 'instagram', 'tiktok', 'newsletter', 'other'], true) ? $_POST['partner_type'] : 'other',
+        ], fn($v) => $v !== null && $v !== []), $activity);
+        if (!$answer['ok']) {
+            $_SESSION['error'] = 'Not saved: ' . $answer['reason'];
+        } else {
+            $check = $answer['data']['check'] ?? null;
+            $link = is_array($check) ? (GrowthPartners::LINK_LABELS[$check['linkKind'] ?? ''] ?? null) : null;
+            $_SESSION['success'] = ($answer['data']['duplicate'] ?? false) ? 'Already logged.'
+                : ($link ? "Saved. Link check: $link." : 'Saved.');
+        }
+        header('Location: ' . $back);
+        exit;
+    }
+
+    /** Portal partners (all, or one) joined with their own numbers and their Growth record. */
+    private function overviewFor(?int $id): array
+    {
+        $partners = Database::query(
+            "SELECT id, email, company_name, contact_name, status, created_at FROM partners"
+            . ($id !== null ? " WHERE id = ?" : "") . " ORDER BY created_at DESC",
+            $id !== null ? [$id] : []
+        )->fetchAll();
+        $codesByPartner = [];
+        $direct = Database::query("SELECT partner_id, tracking_code FROM partner_programs"
+            . ($id !== null ? " WHERE partner_id = ?" : ""), $id !== null ? [$id] : [])->fetchAll();
+        foreach ($direct as $r) $codesByPartner[(int) $r['partner_id']][] = (string) $r['tracking_code'];
+        $aliases = Database::query("SELECT pp.partner_id, a.tracking_code FROM creator_tracking_aliases a JOIN partner_programs pp ON pp.id = a.partner_program_id"
+            . ($id !== null ? " WHERE pp.partner_id = ?" : ""), $id !== null ? [$id] : [])->fetchAll();
+        foreach ($aliases as $r) $codesByPartner[(int) $r['partner_id']][] = (string) $r['tracking_code'];
+        $codes = [];
+        foreach ($codesByPartner as $pid => $list) {
+            $codesByPartner[$pid] = array_values(array_unique(array_filter($list, fn($c) => preg_match(PartnerStats::CODE_PATTERN, $c))));
+            $codes = array_merge($codes, $codesByPartner[$pid]);
+        }
+        $codes = array_values(array_unique($codes));
+        $stats = [];
+        foreach (array_chunk($codes, PartnerStats::MAX_CODES) as $chunk) {
+            $built = json_decode(json_encode(PartnerStatsQuery::forCodes($chunk, time())), true);
+            $stats += $built['partners'] ?? [];
+        }
+        $growth = GrowthPartners::overview($codes, array_column($partners, 'email'));
+        return ['rows' => GrowthPartners::rows($partners, $codesByPartner, $stats, $growth), 'growth' => $growth];
     }
 
     public function create(): void

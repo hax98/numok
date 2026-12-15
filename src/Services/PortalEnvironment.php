@@ -22,7 +22,7 @@ final class PortalEnvironment {
         return self::staging() ? ['preview.repostit.io'] : ['repostit.io','www.repostit.io','app.repostit.io'];
     }
     public static function functionUrl(string $name): string {
-        if (!in_array($name, ['partnerPortalBridge', 'getCreatorPerformance', 'manageComplimentaryPublishingAccess'], true)) {
+        if (!in_array($name, ['partnerPortalBridge', 'getCreatorPerformance', 'manageComplimentaryPublishingAccess', 'growthApi'], true)) {
             throw new \InvalidArgumentException('Unknown portal function.');
         }
         return 'https://us-central1-' . self::firebaseProject() . '.cloudfunctions.net/' . $name;
