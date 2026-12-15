@@ -70,14 +70,14 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
             <table class="pv-table">
                 <thead>
                     <tr>
-                        <th scope="col" style="width:17%">Partner</th>
+                        <th scope="col" style="width:16%">Partner</th>
                         <th scope="col" style="width:9%">Status</th>
-                        <th scope="col" style="width:18%">Content</th>
+                        <th scope="col" style="width:16%">Content</th>
                         <th scope="col" style="width:11%">Link</th>
                         <th scope="col" class="n" style="width:6%">Visits</th>
                         <th scope="col" class="n" style="width:7%">Signups</th>
                         <th scope="col" class="n" style="width:6%">Paying</th>
-                        <th scope="col" style="width:13%">Last contact</th>
+                        <th scope="col" style="width:16%">Last contact</th>
                         <th scope="col" style="width:13%">Next step</th>
                     </tr>
                 </thead>
@@ -102,7 +102,7 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
                         <td class="n"><?= $r['paying'] ?></td>
                         <td>
                             <?php if ($r['lastContactAt']): ?><?= $e(G::day($r['lastContactAt'], $now)) ?><?php else: ?><span class="pv-muted"><?= $r['inGrowth'] ? 'No conversation logged' : 'Not in Growth yet' ?></span><?php endif; ?>
-                            <?php if ($r['waitingOnUs']): ?><span class="pv-warn" style="display:block">Waiting on you<?= $r['waitingDays'] !== null ? ' · ' . (int) $r['waitingDays'] . 'd' : '' ?></span><?php endif; ?>
+                            <?php if ($r['waitingOnUs']): ?><span class="pv-warn" style="display:block"><?= $e(G::waiting($r['waitingDays'] !== null ? (int) $r['waitingDays'] : null)) ?></span><?php endif; ?>
                         </td>
                         <td><?= $r['nextStep'] ? $e($r['nextStep']) : '<span class="pv-muted">—</span>' ?></td>
                     </tr>
