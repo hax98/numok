@@ -36,6 +36,15 @@ $totals=G::totals($rows);
 $check($totals['partners']===3 && $totals['published']===1 && $totals['listed']===1 && $totals['nothing_yet']===1,'Totals by status');
 $check(count($totals['waiting'])===1 && count($totals['badLinks'])===1 && $totals['clicks']===12,'Needs-you lists');
 
+$check(G::displayName(['company_name'=>'gidgey@gmail.com','contact_name'=>'Bridget Willard','email'=>'gidgey@gmail.com'])==='Bridget Willard','An email as company shows the person');
+$check(G::waiting(0)==='Waiting on you · today' && G::waiting(1)==='Waiting on you · 1 day' && G::waiting(32)==='Waiting on you · 32 days','Waiting labels');
+$extra=[['id'=>9,'email'=>'new@x.test','company_name'=>'Fresh','contact_name'=>'','status'=>'active','created_at'=>'2026-12-01']];
+$o2=$overview; $o2['partners'][]=['prospectId'=>'p9','matchedCodes'=>[],'matchedEmails'=>['new@x.test'],'status'=>'listed','waitingOnUs'=>true,'waitingDays'=>0,'content'=>[],'conversation'=>[]];
+$sorted=G::rows(array_merge($partners,$extra),$codes+[9=>[]],$stats,$o2);
+$check($sorted[0]['id']===9 && $sorted[1]['id']===1,'Newest message waiting on us comes first');
+$mixed=G::rows([$partners[0]],[1=>['GaryJR']],$stats,['partners'=>[['prospectId'=>'p1','matchedCodes'=>['GaryJR'],'status'=>'published','content'=>[['kind'=>'content','check'=>['linkKind'=>'none']],['kind'=>'listing','check'=>['linkKind'=>'partner_link']]],'conversation'=>[]]],'signupsByCode'=>[]]);
+$check($mixed[0]['linkKinds']===['partner_link','none'],'Good link listed first');
+
 // Growth unavailable: rows still render from portal data.
 $down=G::rows($partners,$codes,$stats,['available'=>false,'partners'=>[],'signupsByCode'=>[]]);
 $check(count($down)===3 && $down[0]['status']==='nothing_yet','Rows survive Growth being down');
