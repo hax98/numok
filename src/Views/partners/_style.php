@@ -19,6 +19,7 @@
 .pv-chip.on{background:#16121f;border-color:#16121f;color:#fff}
 .pv-pill{display:inline-block;padding:3px 10px;border-radius:999px;font-weight:500;font-size:13px;white-space:nowrap}
 .pv-pill.published{background:#e5f3ea;color:#2f7a4c}.pv-pill.listed{background:#e8f0fb;color:#1f5bb8}
+.pv-free{font-weight:500}.pv-free.active{color:#2f7a4c}.pv-free.expired,.pv-free.revoked,.pv-free.invalid{color:#a86a00}.pv-free.none,.pv-free.unknown{color:#5a5566;font-weight:400}
 .pv-pill.promised{background:#fff6e6;color:#a86a00}.pv-pill.nothing_yet{background:#f7f6fa;color:#5a5566}
 .pv-scroll{overflow-x:auto}
 .pv-table{width:100%;min-width:1100px;border-collapse:separate;border-spacing:0;border:1px solid #e4e1eb;border-radius:20px;overflow:clip;font-size:14px;line-height:1.45}

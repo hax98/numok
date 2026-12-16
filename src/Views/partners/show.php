@@ -38,6 +38,8 @@ $typeWords = ['contacted' => 'reached out', 'follow_up' => 'followed up', 'submi
         <div class="pv-card"><span class="k">Visits</span><span class="v"><?= $row['tracked'] ? number_format($row['clicks']) : '—' ?></span><span class="s"><?= $row['tracked'] ? 'Through the partner link' : 'No partner link yet' ?></span></div>
         <div class="pv-card"><span class="k">Signups</span><span class="v"><?= $row['signups'] ?></span><?= $row['qualified'] ? '<span class="s">' . $row['qualified'] . ' made a workflow on day one</span>' : '' ?></div>
         <div class="pv-card"><span class="k">Paying customers</span><span class="v"><?= $row['paying'] ?></span></div>
+        <?php [$freeState, $freeNote] = G::freeLabel($row['freeAccess']); ?>
+        <div class="pv-card"><span class="k">Free year</span><span class="v" style="font-size:20px"><?= $e($freeState) ?></span><span class="s"><?= $e($freeNote . (($row['freeAccess']['state'] ?? '') === 'active' ? ((($row['freeAccess']['source'] ?? '') === 'creator_pass') ? ' · creator pass' : ' · given by hand') : '')) ?></span></div>
         <div class="pv-card"><span class="k">Commission</span><span class="v"><?= $money($row['commission']) ?></span></div>
     </section>
 
