@@ -46,7 +46,7 @@ final class GrowthPartners {
     public static function overview(array $codes, array $emails): array {
         $codes = array_values(array_unique(array_filter($codes, fn($code) => is_string($code) && preg_match(PartnerStats::CODE_PATTERN, $code))));
         $emails = array_values(array_unique(array_filter(array_map(fn($e) => strtolower(trim((string) $e)), $emails), fn($e) => filter_var($e, FILTER_VALIDATE_EMAIL))));
-        $result = ['available' => true, 'reason' => null, 'partners' => [], 'signupsByCode' => []];
+        $result = ['available' => true, 'reason' => null, 'partners' => [], 'signupsByCode' => [], 'freeAccessByEmail' => []];
         $batches = max((int) ceil(count($codes) / self::MAX_KEYS), (int) ceil(count($emails) / self::MAX_KEYS));
         for ($i = 0; $i < $batches; $i++) {
             $query = http_build_query(array_filter([
@@ -54,9 +54,10 @@ final class GrowthPartners {
                 'emails' => implode(',', array_slice($emails, $i * self::MAX_KEYS, self::MAX_KEYS)),
             ]));
             $answer = self::request('GET', '/partners/overview?' . $query);
-            if (!$answer['ok']) return ['available' => false, 'reason' => $answer['reason'], 'partners' => [], 'signupsByCode' => []];
+            if (!$answer['ok']) return ['available' => false, 'reason' => $answer['reason'], 'partners' => [], 'signupsByCode' => [], 'freeAccessByEmail' => []];
             foreach ($answer['data']['partners'] ?? [] as $partner) if (is_array($partner)) $result['partners'][$partner['prospectId'] ?? count($result['partners'])] = $partner;
             foreach ($answer['data']['signupsByCode'] ?? [] as $code => $counts) if (is_array($counts)) $result['signupsByCode'][(string) $code] = $counts;
+            foreach ($answer['data']['freeAccessByEmail'] ?? [] as $email => $access) if (is_array($access)) $result['freeAccessByEmail'][strtolower((string) $email)] = $access;
         }
         $result['partners'] = array_values($result['partners']);
         return $result;
@@ -151,8 +152,10 @@ final class GrowthPartners {
             $links = array_values(array_unique(array_filter(array_map(fn($c) => $c['check']['linkKind'] ?? null, $content))));
             // Good link first, then what needs fixing.
             usort($links, fn($a, $b) => array_search($a, array_keys(self::LINK_LABELS), true) <=> array_search($b, array_keys(self::LINK_LABELS), true));
+            $free = self::freeAccess($growth['freeAccess'] ?? null, $overview['freeAccessByEmail'][strtolower((string) $partner['email'])] ?? null, !empty($overview['available']));
             $rows[] = [
                 'id' => $id,
+                'freeAccess' => $free,
                 'name' => self::displayName($partner),
                 'contact' => (string) ($partner['contact_name'] ?? ''),
                 'email' => (string) $partner['email'],
@@ -188,6 +191,37 @@ final class GrowthPartners {
         return $rows;
     }
 
+    const FREE_RANK = ['active' => 5, 'scheduled' => 4, 'expired' => 3, 'revoked' => 2, 'invalid' => 1, 'none' => 0];
+
+    /**
+     * The partner's free Influencer year on Repostit: the strongest of the grant
+     * made for their Growth prospect and the one on the account with their email.
+     * Null when Growth could not be read.
+     */
+    public static function freeAccess(?array $byProspect, ?array $byEmail, bool $available): ?array {
+        if (!$available) return null;
+        $best = null;
+        foreach ([$byEmail, $byProspect] as $candidate) {
+            if (!is_array($candidate) || !isset(self::FREE_RANK[$candidate['state'] ?? ''])) continue;
+            if ($best === null || self::FREE_RANK[$candidate['state']] > self::FREE_RANK[$best['state']]) $best = $candidate;
+        }
+        return $best ?? ['account' => false, 'state' => 'none', 'source' => null, 'endsAt' => null, 'daysLeft' => null];
+    }
+
+    /** ['Active', '112 days left'], ['No account', ''] … */
+    public static function freeLabel(?array $free): array {
+        if ($free === null) return ['—', ''];
+        $ends = !empty($free['endsAt']) ? self::day($free['endsAt'], time()) : '';
+        return match ($free['state'] ?? 'none') {
+            'active' => ['Active', (int) $free['daysLeft'] === 1 ? '1 day left' : ((int) $free['daysLeft']) . ' days left'],
+            'scheduled' => ['Starts later', $ends ? "Until $ends" : ''],
+            'expired' => ['Ended', $ends],
+            'revoked' => ['Revoked', ''],
+            'invalid' => ['Check grant', ''],
+            default => [!empty($free['account']) ? 'Not given' : 'No account', !empty($free['account']) ? '' : 'Not signed up with this email'],
+        };
+    }
+
     /** The company, unless it is only an email; then the person. */
     public static function displayName(array $partner): string {
         $company = trim((string) ($partner['company_name'] ?? ''));
@@ -215,6 +249,7 @@ final class GrowthPartners {
             'signups' => array_sum(array_column($rows, 'signups')),
             'paying' => array_sum(array_column($rows, 'paying')),
             'commission' => round(array_sum(array_column($rows, 'commission')), 2),
+            'freeActive' => count(array_filter($rows, fn($r) => ($r['freeAccess']['state'] ?? '') === 'active')),
             'waiting' => array_values(array_filter($rows, fn($r) => $r['waitingOnUs'])),
             'badLinks' => array_values(array_filter($rows, fn($r) => array_intersect($r['linkKinds'], ['old_link', 'repostit_link', 'none']))),
         ];

@@ -28,6 +28,7 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
         <div class="pv-card"><span class="k">Listed us</span><span class="v"><?= $totals['listed'] ?></span><span class="s">Directories and deal pages</span></div>
         <div class="pv-card"><span class="k">Visits</span><span class="v"><?= number_format($totals['clicks']) ?></span><span class="s">Through partner links</span></div>
         <div class="pv-card"><span class="k">Signups</span><span class="v"><?= $totals['signups'] ?></span></div>
+        <div class="pv-card"><span class="k">Free year active</span><span class="v"><?= $totals['freeActive'] ?></span><span class="s">Partners using Influencer for free</span></div>
         <div class="pv-card"><span class="k">Paying customers</span><span class="v"><?= $totals['paying'] ?></span><span class="s"><?= $money($totals['commission']) ?> commission</span></div>
     </section>
 
@@ -70,15 +71,16 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
             <table class="pv-table">
                 <thead>
                     <tr>
-                        <th scope="col" style="width:16%">Partner</th>
+                        <th scope="col" style="width:15%">Partner</th>
                         <th scope="col" style="width:9%">Status</th>
-                        <th scope="col" style="width:16%">Content</th>
-                        <th scope="col" style="width:11%">Link</th>
+                        <th scope="col" style="width:13%">Content</th>
+                        <th scope="col" style="width:10%">Link</th>
+                        <th scope="col" style="width:9%">Free year</th>
                         <th scope="col" class="n" style="width:6%">Visits</th>
                         <th scope="col" class="n" style="width:7%">Signups</th>
                         <th scope="col" class="n" style="width:6%">Paying</th>
-                        <th scope="col" style="width:16%">Last contact</th>
-                        <th scope="col" style="width:13%">Next step</th>
+                        <th scope="col" style="width:14%">Last contact</th>
+                        <th scope="col" style="width:11%">Next step</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -97,6 +99,8 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
                                 <span class="<?= $linkClass[$k] ?? 'pv-muted' ?>" style="display:block;font-weight:500"><?= $e(G::LINK_LABELS[$k] ?? $k) ?></span>
                             <?php endforeach; elseif ($r['content']): ?><span class="pv-muted">Not checked</span><?php else: ?><span class="pv-muted">—</span><?php endif; ?>
                         </td>
+                        <?php [$freeState, $freeNote] = G::freeLabel($r['freeAccess']); ?>
+                        <td><span class="pv-free <?= $e($r['freeAccess']['state'] ?? 'unknown') ?>"><?= $e($freeState) ?></span><?= $freeNote && in_array($r['freeAccess']['state'] ?? '', ['active', 'expired', 'scheduled'], true) ? '<span class="pv-sub">' . $e($freeNote) . '</span>' : '' ?></td>
                         <td class="n"><?= $r['tracked'] ? number_format($r['clicks']) : '<span class="pv-muted">—</span>' ?></td>
                         <td class="n"><?= $r['signups'] ?></td>
                         <td class="n"><?= $r['paying'] ?></td>
