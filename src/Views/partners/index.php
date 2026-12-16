@@ -58,9 +58,9 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
 
     <section style="display:flex;flex-direction:column;gap:16px" aria-label="Partner list">
         <nav class="pv-chips" aria-label="Filter by status">
-            <a class="pv-chip<?= $filter === '' ? ' on' : '' ?>" href="/admin/partners">All <?= $totals['partners'] ?></a>
+            <a class="pv-chip<?= $filter === '' ? ' on' : '' ?>" href="/admin/partners" data-filter="" aria-current="<?= $filter === '' ? 'true' : 'false' ?>">All <?= $totals['partners'] ?></a>
             <?php foreach (G::STATUSES as $key => $label): ?>
-            <a class="pv-chip<?= $filter === $key ? ' on' : '' ?>" href="/admin/partners?status=<?= $e($key) ?>"><?= $e($label) ?> <?= $totals[$key] ?></a>
+            <a class="pv-chip<?= $filter === $key ? ' on' : '' ?>" href="/admin/partners?status=<?= $e($key) ?>" data-filter="<?= $e($key) ?>" aria-current="<?= $filter === $key ? 'true' : 'false' ?>"><?= $e($label) ?> <?= $totals[$key] ?></a>
             <?php endforeach; ?>
         </nav>
         <?php if (!$rows): ?>
@@ -83,7 +83,7 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
                 </thead>
                 <tbody>
                 <?php foreach ($rows as $r): ?>
-                    <tr>
+                    <tr data-status="<?= $e($r['status']) ?>"<?= $filter !== '' && $r['status'] !== $filter ? ' hidden' : '' ?>>
                         <th scope="row" style="font-weight:500"><a href="/admin/partners/<?= (int) $r['id'] ?>"><?= $e($r['name']) ?></a><span class="pv-sub"><?= $e($r['contact'] && $r['contact'] !== $r['name'] ? $r['contact'] : $r['email']) ?></span></th>
                         <td><span class="pv-pill <?= $e($r['status']) ?>"><?= $e(G::STATUSES[$r['status']] ?? 'Nothing yet') ?></span></td>
                         <td>
@@ -110,7 +110,28 @@ $linkClass = ['partner_link' => 'pv-ok', 'old_link' => 'pv-warn', 'repostit_link
                 </tbody>
             </table>
         </div>
+        <p class="pv-muted" id="pv-empty"<?= $filter === '' || array_filter($rows, fn($r) => $r['status'] === $filter) ? ' hidden' : '' ?>>No partners with this status.</p>
         <p class="pv-note">Content, link checks and conversations come from Repostit Growth, where agents and this page log them. Visits, paying customers and commission are this portal's own; signups come from Repostit.</p>
         <?php endif; ?>
     </section>
 </div>
+<script>
+(() => {
+    // Filter in place: no reload, no jump to the top. The links still work without script.
+    const chips = document.querySelectorAll('.pv-chips [data-filter]');
+    const rows = document.querySelectorAll('.pv-table tbody tr[data-status]');
+    const empty = document.getElementById('pv-empty');
+    const apply = (status) => {
+        let shown = 0;
+        rows.forEach((row) => { const on = !status || row.dataset.status === status; row.hidden = !on; if (on) shown++; });
+        chips.forEach((chip) => { const on = chip.dataset.filter === status; chip.classList.toggle('on', on); chip.setAttribute('aria-current', on ? 'true' : 'false'); });
+        if (empty) empty.hidden = shown > 0;
+    };
+    chips.forEach((chip) => chip.addEventListener('click', (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+        event.preventDefault();
+        apply(chip.dataset.filter);
+        try { history.replaceState(null, '', chip.getAttribute('href')); } catch (_) { /* keep the filter even if the address can't change */ }
+    }));
+})();
+</script>

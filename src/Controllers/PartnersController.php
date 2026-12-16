@@ -17,9 +17,8 @@ class PartnersController extends Controller
     {
         $data = $this->overviewFor(null);
         $filter = (string) ($_GET['status'] ?? '');
-        $rows = isset(GrowthPartners::STATUSES[$filter])
-            ? array_values(array_filter($data['rows'], fn($row) => $row['status'] === $filter))
-            : $data['rows'];
+        // Every row goes to the page; the status chips filter them in place.
+        $rows = $data['rows'];
         $settings = $this->getSettings();
         $this->view('partners/index', [
             'title' => 'Partners - ' . ($settings['custom_app_name'] ?? 'Repostit Partners'),

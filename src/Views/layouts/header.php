@@ -17,7 +17,7 @@
     <meta name="twitter:image" content="https://partners.repostit.io/assets/images/partner-og.png?v=2">
 <?php require ROOT_PATH . '/src/Views/partials/head.php'; ?>
 </head>
-<body class="h-full">
+<body class="min-h-full">
     <?php if (isset($_SESSION['user_id'])): ?>
     <div class="min-h-full">
         <nav class="bg-white shadow" x-data="{ mobileMenuOpen: false }">
