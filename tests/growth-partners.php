@@ -49,6 +49,15 @@ $check($mixed[0]['linkKinds']===['partner_link','none'],'Good link listed first'
 $down=G::rows($partners,$codes,$stats,['available'=>false,'partners'=>[],'signupsByCode'=>[]]);
 $check(count($down)===3 && $down[0]['status']==='nothing_yet','Rows survive Growth being down');
 
+// Free year: the strongest grant wins; an unknown email has no account.
+$o3=$overview;
+$o3['partners'][0]['freeAccess']=['account'=>true,'state'=>'active','source'=>'creator_pass','endsAt'=>'2027-04-01T00:00:00Z','daysLeft'=>106];
+$o3['freeAccessByEmail']=['gary@jackrighteous.com'=>['account'=>true,'state'=>'expired','source'=>'manual','endsAt'=>'2026-11-01T00:00:00Z','daysLeft'=>null],'hello@stormsmama.com'=>['account'=>true,'state'=>'none'],'quiet@example.com'=>['account'=>false,'state'=>'none']];
+$free=[];foreach(G::rows($partners,$codes,$stats,$o3) as $r)$free[$r['id']]=$r['freeAccess'];
+$check($free[1]['state']==='active' && $free[2]['state']==='none' && empty($free[3]['account']),'Free year per partner');
+$check(G::freeLabel($free[1])===['Active','106 days left'] && G::freeLabel($free[2])===['Not given',''] && G::freeLabel($free[3])[0]==='No account' && G::freeLabel(null)===['—',''],'Free year labels');
+$check(G::totals(G::rows($partners,$codes,$stats,$o3))['freeActive']===1 && $down[0]['freeAccess']===null,'Free year total, unknown when Growth is down');
+
 // Form parsing
 $a=G::activityFromForm(['kind'=>'content','url'=>'https://jackrighteous.com/a','format'=>'blog_post','date'=>'2026-12-08']);
 $check($a['kind']==='content' && $a['occurredAt']==='2026-12-08T12:00:00Z' && $a['format']==='blog_post' && str_starts_with($a['idempotencyKey'],'k'),'Content form');
